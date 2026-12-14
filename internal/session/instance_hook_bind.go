@@ -1215,11 +1215,15 @@ func (i *Instance) foreignClaudeHookReason(status *HookStatus) string {
 	if sid == "" || sid == i.ClaudeSessionID {
 		return ""
 	}
-	switch {
-	case i.hookCwdIsForeign(status.Cwd):
+	// Only a cwd outside every owned path is evidence of another process.
+	// A candidate id without conversation data is not: the pane's own
+	// conversation has no transcript yet at its first UserPromptSubmit, and
+	// the comms matrix drives parents with synthetic ids the same way. That
+	// case is handled where the id would be rebound (the
+	// candidate_has_no_conversation_data branch of UpdateHookStatus), and the
+	// record's status still counts there.
+	if i.hookCwdIsForeign(status.Cwd) {
 		return "candidate_cwd_outside_instance_paths"
-	case i.ClaudeSessionID != "" && !sessionHasConversationData(i, sid):
-		return "candidate_has_no_conversation_data"
 	}
 	return ""
 }

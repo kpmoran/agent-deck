@@ -61,8 +61,10 @@ func TestUpdateHookStatus_ForeignCwdSessionEndDoesNotFlipToDead(t *testing.T) {
 		t.Fatalf("binding changed: want %q, got %q", own, inst.ClaudeSessionID)
 	}
 
-	// A worker with no transcript of its own, even inside the project tree,
-	// is still foreign.
+	// Inside the project tree there is no evidence of another process, so a
+	// SessionEnd under an unknown id still counts (as it always did): the
+	// pane itself after /clear can exit before its first transcript line.
+	// Missing conversation data alone never makes a record foreign.
 	inst.UpdateHookStatus(&HookStatus{
 		Status:    "dead",
 		SessionID: worker,
@@ -70,9 +72,20 @@ func TestUpdateHookStatus_ForeignCwdSessionEndDoesNotFlipToDead(t *testing.T) {
 		UpdatedAt: time.Now().Add(-500 * time.Millisecond),
 		Cwd:       projDir,
 	})
-	if inst.hookStatus != "running" {
-		t.Fatalf("transcript-less worker's SessionEnd stuck: want running, got %q", inst.hookStatus)
+	if inst.hookStatus != "dead" {
+		t.Fatalf("own-tree SessionEnd without a transcript rejected: want dead, got %q", inst.hookStatus)
 	}
+	if inst.ClaudeSessionID != own {
+		t.Fatalf("binding changed on a terminal event: want %q, got %q", own, inst.ClaudeSessionID)
+	}
+	// Back to a live pane for the final case.
+	inst.UpdateHookStatus(&HookStatus{
+		Status:    "running",
+		SessionID: own,
+		Event:     "PreToolUse",
+		UpdatedAt: time.Now().Add(-200 * time.Millisecond),
+		Cwd:       projDir,
+	})
 
 	// The pane's own exit still lands.
 	inst.UpdateHookStatus(&HookStatus{
