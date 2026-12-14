@@ -1167,6 +1167,14 @@ func (inst *Instance) EffectiveWorkingDir() string {
 // be penalized). Symlinks are resolved on both sides so macOS /tmp vs
 // /private/tmp (and worktree symlinks) compare equal.
 func (i *Instance) hookCwdIsForeign(cwd string) bool {
+	return CwdOutsidePaths(cwd, append([]string{i.EffectiveWorkingDir()}, i.AllProjectPaths()...))
+}
+
+// CwdOutsidePaths reports whether cwd is provably outside every one of the
+// owned paths and their subdirectories (the hookCwdIsForeign rule, exported
+// for readers that hold a session's paths but no Instance, such as the web
+// read path). An empty cwd is not evidence and returns false.
+func CwdOutsidePaths(cwd string, owned []string) bool {
 	cwd = strings.TrimSpace(cwd)
 	if cwd == "" {
 		return false
@@ -1178,7 +1186,6 @@ func (i *Instance) hookCwdIsForeign(cwd string) bool {
 		return filepath.Clean(p)
 	}
 	candidate := resolve(cwd)
-	owned := append([]string{i.EffectiveWorkingDir()}, i.AllProjectPaths()...)
 	for _, p := range owned {
 		if p == "" {
 			continue
@@ -2750,7 +2757,11 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// COLD LOAD: CLI doesn't run StatusFileWatcher, so hookStatus is always empty.
 	// Read the hook file from disk once to give CLI the same fast path as the TUI.
 	if i.hookStatus == "" && pass.HookStatusTool(i.Tool) {
-		if hs := readHookStatusForPass(i.ID); hs != nil && !(pass.IsCodexCompatible(i.Tool) && i.codexHookFromForeignThread(hs)) {
+		// A record a foreign headless worker wrote on file (see
+		// foreignClaudeHookReason) says nothing about this pane: leave the
+		// hook fields empty and let the tmux poll below decide.
+		if hs := readHookStatusForPass(i.ID); hs != nil && !(pass.IsCodexCompatible(i.Tool) && i.codexHookFromForeignThread(hs)) &&
+			i.foreignClaudeHookReason(hs) == "" {
 			i.hookStatus = hs.Status
 			i.hookEvent = hs.Event
 			i.hookLastUpdate = hs.UpdatedAt

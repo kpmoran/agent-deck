@@ -206,6 +206,26 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 		}
 	}()
 
+	// A terminal event (SessionEnd, status "dead") from a foreign ephemeral
+	// must not flip this instance to error. The classic case is a headless
+	// `claude -p` worker that a tool call inside the pane spawned: it
+	// inherits AGENTDECK_INSTANCE_ID, runs at $TMPDIR, and fires SessionEnd
+	// when it exits, every few seconds under a batch job. The #1729 cwd
+	// guard below rejects such a worker's other events, but the terminal
+	// early return used to run first, so only its "dead" got through and
+	// the instance read as errored until the pane's next own hook. The
+	// pane's own exit still counts: the bound session id, or a candidate
+	// with a cwd inside the instance's paths and a transcript of its own.
+	if reason := i.foreignClaudeTerminalHookReason(status); reason != "" {
+		restoreHook()
+		_ = WriteSessionIDLifecycleEvent(SessionIDLifecycleEvent{
+			InstanceID: i.ID, Tool: i.Tool, Action: "reject",
+			Source: "hook_payload", OldID: i.ClaudeSessionID, Candidate: strings.TrimSpace(status.SessionID),
+			HookEvent: status.Event, Reason: reason,
+		})
+		return
+	}
+
 	// Issue #1349 defense-in-depth #1: never bind a session id from a terminal
 	// hook event (e.g. SessionEnd). The status/event/ack bookkeeping above still
 	// applies, but a terminal payload's session_id is stale by definition and
@@ -1163,4 +1183,63 @@ func (i *Instance) applyHookSessionIDLocked() {
 			i.GeminiDetectedAt = time.Now()
 		}
 	}
+}
+
+// foreignClaudeTerminalHookReason reports why a terminal hook event
+// (SessionEnd, status "dead") of a Claude-compatible instance belongs to a
+// foreign ephemeral rather than to the pane's own process, or "" when it is
+// the pane's own exit. A foreign one carries a session id other than the
+// bound one and either a cwd outside the instance's paths or no transcript
+// of its own. Shared by UpdateHookStatus and the cold-load read of the hook
+// file, so the CLI and the daemon agree on it.
+func (i *Instance) foreignClaudeTerminalHookReason(status *HookStatus) string {
+	if status == nil || !isTerminalHookEvent(status.Event) {
+		return ""
+	}
+	return i.foreignClaudeHookReason(status)
+}
+
+// foreignClaudeHookReason is foreignClaudeTerminalHookReason for any hook
+// event. The cold-load read of the hook file uses it: a record a foreign
+// headless worker wrote (its own session id, a cwd outside the instance's
+// paths) must not seed the hook fields there, or applyHookSessionIDLocked
+// would bind the worker's id as this instance's conversation on every status
+// pass, and the pane's tmux environment would rebind the real one right
+// after. Readers of the Claude session id (the Mac app's subagent list, a
+// restart's --resume) saw it flap between the two.
+func (i *Instance) foreignClaudeHookReason(status *HookStatus) string {
+	if status == nil || !IsClaudeCompatible(i.Tool) {
+		return ""
+	}
+	sid := strings.TrimSpace(status.SessionID)
+	if sid == "" || sid == i.ClaudeSessionID {
+		return ""
+	}
+	switch {
+	case i.hookCwdIsForeign(status.Cwd):
+		return "candidate_cwd_outside_instance_paths"
+	case i.ClaudeSessionID != "" && !sessionHasConversationData(i, sid):
+		return "candidate_has_no_conversation_data"
+	}
+	return ""
+}
+
+// HookFromForeignEphemeral reports whether a hook record written under a
+// Claude-compatible session's instance id belongs to a foreign ephemeral
+// process rather than to the pane's own agent: its session id is not the
+// bound one and its cwd lies outside every path the session owns. The
+// classic case is a headless `claude -p` worker that a tool call inside the
+// pane spawned; it inherits AGENTDECK_INSTANCE_ID and fires the full hook
+// lifecycle (SessionStart, UserPromptSubmit, Stop, SessionEnd) from $TMPDIR.
+// Readers that overlay the raw hook file onto a status (the web read path)
+// must skip such a record, as UpdateHookStatus rejects it.
+func HookFromForeignEphemeral(tool, boundSessionID string, ownedPaths []string, hs *HookStatus) bool {
+	if hs == nil || !IsClaudeCompatible(tool) {
+		return false
+	}
+	sid := strings.TrimSpace(hs.SessionID)
+	if sid == "" || sid == strings.TrimSpace(boundSessionID) {
+		return false
+	}
+	return CwdOutsidePaths(hs.Cwd, ownedPaths)
 }

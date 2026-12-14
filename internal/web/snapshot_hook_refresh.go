@@ -57,6 +57,13 @@ func applyHookStatusToMenuSession(sess *MenuSession, hs *session.HookStatus, now
 	// The published seen mark covers only turns that ended before the visit,
 	// as on the cold read: if the TUI missed a running edge, a Stop newer
 	// than the visit is still unseen.
+	// A record a foreign headless worker wrote under this instance's id
+	// (session.HookFromForeignEphemeral) says nothing about the pane: its
+	// "dead" would read as error and its "waiting" as a finished turn.
+	// UpdateHookStatus rejects such records; this read path must too.
+	if session.HookFromForeignEphemeral(sess.Tool, sess.ClaudeSessionID, menuSessionOwnedPaths(sess), hs) {
+		hs = nil
+	}
 	acked := sess.Acknowledged && hs != nil &&
 		session.HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, sess.AcknowledgedAt)
 	out := sessionstatus.Derive(sessionstatus.Input{
@@ -76,4 +83,16 @@ func applyHookStatusToMenuSession(sess *MenuSession, hs *session.HookStatus, now
 		out.Status = session.StatusIdle
 	}
 	sess.Status = out.Status
+}
+
+// menuSessionOwnedPaths lists the directories a session's own agent may run
+// in: the Instance.hookCwdIsForeign set (effective working dir, project path,
+// additional paths) plus its worktree paths.
+func menuSessionOwnedPaths(sess *MenuSession) []string {
+	paths := []string{sess.ProjectPath, sess.WorktreePath, sess.MultiRepoTempDir}
+	paths = append(paths, sess.AdditionalPaths...)
+	for _, wt := range sess.MultiRepoWorktrees {
+		paths = append(paths, wt.WorktreePath, wt.OriginalPath)
+	}
+	return paths
 }
